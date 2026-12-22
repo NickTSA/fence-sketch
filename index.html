@@ -873,7 +873,7 @@ details.more[open] summary::before{transform:rotate(90deg);}
       <div class="form-field"><label for="f-notes">Notes for crew</label><textarea id="f-notes" placeholder="Grade slopes 3ft over the north run. Call 811 first."></textarea></div>
     </div>
 
-    <div class="buildstamp" id="buildstamp">Build 2026-10-09</div>
+    <div class="buildstamp" id="buildstamp">Build 2026-12-22</div>
   </aside>
 </div>
 
@@ -8120,6 +8120,18 @@ window.addEventListener("resize", placeDrawSettings);
 document.getElementById("btn-undo").addEventListener("click", undo);
 document.getElementById("btn-redo").addEventListener("click", redo);
 
+/** Wipe the drawing and the client info; keep the rep, logo and house settings. */
+function startNewProject(){
+  history = [];
+  state.elements = {segments:[],posts:[],trees:[],notes:[],structures:[],dims:[],tags:[]};
+  clearSel(); state.activeTag = null;
+  var keep = state.project;
+  state.project = {client:"",address:"",date:todayISO(),fenceType:"",notes:"",
+                   rep:keep.rep||"", phone:"", warrantyYears:keep.warrantyYears,
+                   terms:keep.terms, logo:keep.logo||null,
+                   pay:{methods:Object.assign({}, payState().methods), print:payState().print}};
+}
+
 document.getElementById("btn-new").addEventListener("click", function(){
   openDialog({
     title:"Start a new project?",
@@ -8127,14 +8139,7 @@ document.getElementById("btn-new").addEventListener("click", function(){
     mode:"confirm", okLabel:"Clear everything"
   }).then(function(ok){
     if(!ok) return;
-    history = [];
-    state.elements = {segments:[],posts:[],trees:[],notes:[],structures:[],dims:[],tags:[]};
-    clearSel(); state.activeTag = null;
-    var keep = state.project;
-    state.project = {client:"",address:"",date:todayISO(),fenceType:"",notes:"",
-                     rep:keep.rep||"", phone:"", warrantyYears:keep.warrantyYears,
-                     terms:keep.terms, logo:keep.logo||null,
-                     pay:{methods:Object.assign({}, payState().methods), print:payState().print}};
+    startNewProject();
     syncProjectFields();
     refresh();
     toast("New project started");
@@ -9415,6 +9420,82 @@ function fallbackOpen(blob, filename){
   }
 }
 
+/* ---------- opened from a lead ----------
+   The lead app links here with the customer in the part of the address
+   after the #, e.g. #lead=LFC-261222-001&name=...&address=...&phone=...
+   That part never leaves the browser, and it is wiped from the address bar
+   once it has been used. ---------- */
+function readLeadLink(){
+  if(!/^#lead=/.test(location.hash)) return null;
+  var q = new URLSearchParams(location.hash.slice(1));
+  function get(k){ return (q.get(k) || "").replace(/\s+/g, " ").trim().slice(0, 200); }
+  var lead = {id:get("lead"), client:get("name"), address:get("address"), phone:get("phone")};
+  return lead.id ? lead : null;
+}
+
+function clearLeadLink(){
+  try{ window.history.replaceState(null, "", location.pathname + location.search); }catch(e){}
+}
+
+/** Is the job on screen already this customer's? */
+function isLeadJob(lead){
+  var p = state.project;
+  if(p.leadId) return p.leadId === lead.id;
+  function same(a, b){ return !!a && String(a).trim().toLowerCase() === String(b).trim().toLowerCase(); }
+  return same(p.client, lead.client) && same(p.address, lead.address);   // typed in by hand earlier
+}
+
+/** Anything here that would be missed if it were cleared? */
+function jobHasWork(){
+  var p = state.project, pay = p.pay || {};
+  return hasContent() || !!(state.elements.dims || []).length || isSigned() || !!(p.notes || "").trim()
+      || !!(pay.total || pay.deposit || pay.progress || pay.balance);
+}
+
+function isSigned(){
+  var s = state.project.sign || {};
+  return Object.keys(s).some(function(k){ return !!s[k]; });
+}
+
+function openLeadLink(){
+  var lead = readLeadLink();
+  if(!lead) return;
+  var who = lead.client || lead.address || lead.id;
+  var mine = isLeadJob(lead);
+  function fill(){
+    var p = state.project;
+    p.leadId = lead.id;
+    ["client", "address", "phone"].forEach(function(k){ if(lead[k]) p[k] = lead[k]; });
+    syncProjectFields();
+    refresh();
+    saveLocal();
+    clearLeadLink();
+  }
+  if(mine){
+    if(isSigned()){ clearLeadLink(); toast("Signed sketch for " + who + " \u2014 left as is"); return; }
+    fill();
+    toast("Sketch for " + who);
+    return;
+  }
+  var p = state.project;
+  var ask = jobHasWork()
+    ? openDialog({
+        title: "Start a new sketch for " + who + "?",
+        message: "The sketch on screen" + (p.client || p.address ? " (" + (p.client || p.address) + ")" : "")
+               + " will be cleared, and Undo will not bring it back. To keep it, choose Cancel, use Save job file, then open this lead again.",
+        mode: "confirm", okLabel: "Start new sketch"
+      })
+    : Promise.resolve(true);
+  ask.then(function(ok){
+    if(!ok){ clearLeadLink(); return; }
+    startNewProject();
+    fill();
+    fitView();
+    toast("New sketch for " + who);
+  });
+}
+window.addEventListener("hashchange", openLeadLink);   // tab was already open
+
 /* ========================= Init ========================= */
 
 loadLocal();
@@ -9444,6 +9525,8 @@ updateZoomLabel();
 renderSelection();
 renderSummary();
 draw();
+
+requestAnimationFrame(openLeadLink);
 
 if(window.matchMedia){
   var mq = window.matchMedia("(prefers-color-scheme: dark)");

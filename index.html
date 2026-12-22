@@ -127,6 +127,8 @@ input,select,textarea{font-family:inherit;font-size:13px;color:var(--ink);}
   display:flex;gap:10px;align-items:flex-start;text-align:left;border:none;background:transparent;
   color:var(--ink);font-size:13.5px;font-weight:600;padding:9px 10px;border-radius:7px;cursor:pointer;
 }
+.menu-sec{border-top:1px solid var(--line);margin-top:6px;padding-top:6px;}
+.menu-head{padding:6px 10px 4px;font-size:12px;color:var(--ink-dim);}
 .jobmenu button:hover{background:var(--surface-2);}
 .jobmenu button svg{width:18px;height:18px;flex:none;margin-top:1px;stroke:var(--ink-dim);fill:none;
   stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;}
@@ -714,6 +716,11 @@ details.more[open] summary::before{transform:rotate(90deg);}
       <div class="jobmenu" id="export-menu" hidden>
         <button id="btn-export-proposal"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg><span>Proposal &amp; contract<small>For the client: prices, payment, terms, signatures</small></span></button>
         <button id="btn-export-install"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4Z"/></svg><span>Install sheet<small>For the crew: sketch, sizes, gates, posts, notes &mdash; no prices</small></span></button>
+        <div class="menu-sec" id="drive-menu" hidden>
+          <div class="menu-head">Save to <b id="drive-who"></b>'s Drive folder</div>
+          <button id="btn-drive-proposal"><svg viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg><span>Save proposal<small>Goes in the quote email, instead of the last one you saved</small></span></button>
+          <button id="btn-drive-install"><svg viewBox="0 0 24 24"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg><span>Save install sheet<small>Internal, the customer never gets it</small></span></button>
+        </div>
       </div>
     </div>
   </header>
@@ -6523,11 +6530,11 @@ function renderQuickBar(){
 
 var toastEl = document.getElementById("toast");
 var toastTimer = null;
-function toast(msg){
+function toast(msg, stay){
   toastEl.textContent = msg;
   toastEl.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(function(){ toastEl.classList.remove("show"); }, 2200);
+  if(!stay) toastTimer = setTimeout(function(){ toastEl.classList.remove("show"); }, 2200);
 }
 
 /* ========================= Tools ========================= */
@@ -8175,7 +8182,7 @@ function jobFingerprint(){
   // only what the client agreed to: drawing, prices, terms -- not the view or tool settings
   ["pan","pxPerFoot","color","shapeKind","shapeWFt","shapeHFt","showDims","freePlace","objectSnap","snapIn",
    "lineCounts","gateType","treeDiaFt","wallThickIn","postSizeIn","postDepthIn","autoPost"].forEach(function(k){ delete j[k]; });
-  if(j.project){ delete j.project.sign; delete j.project.logo; }
+  if(j.project){ delete j.project.sign; delete j.project.logo; delete j.project.leadId; }
   (j.elements.notes || []).forEach(function(n){ delete n._box; });
   var str = JSON.stringify(j), h = 5381;
   for(var i=0; i<str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
@@ -8686,14 +8693,79 @@ function buildPrintCanvas(bounds, ppf){
 (function(){
   var btn = document.getElementById("btn-export"), menu = document.getElementById("export-menu");
   function close(){ menu.hidden = true; }
-  btn.addEventListener("click", function(e){ e.stopPropagation(); menu.hidden = !menu.hidden; });
+  btn.addEventListener("click", function(e){ e.stopPropagation(); syncDriveMenu(); menu.hidden = !menu.hidden; });
   menu.addEventListener("click", close);
   document.addEventListener("pointerdown", function(e){
     if(!menu.hidden && !menu.contains(e.target) && e.target !== btn) close();
   });
   document.getElementById("btn-export-proposal").addEventListener("click", function(){ exportPDF("proposal"); });
   document.getElementById("btn-export-install").addEventListener("click", function(){ exportPDF("install"); });
+  document.getElementById("btn-drive-proposal").addEventListener("click", function(){ saveToDrive("proposal"); });
+  document.getElementById("btn-drive-install").addEventListener("click", function(){ saveToDrive("install"); });
 })();
+
+/* ---------- save into the customer's Drive folder ----------
+   A sketch opened from a lead comes with a pass that lets it add PDFs to
+   that lead's quote folder, and nothing else. It is kept apart from the job
+   so it never ends up in a job file or inside a PDF. ---------- */
+var LEAD_API = "https://script.google.com/macros/s/AKfycbxqv_49ZCSCyIj4HJq9zwdnHWyFbcwAmdFwK262ps4Gy1grOi6-d7IrHxb0Yqa_Ulsg/exec";
+var PASS_KEY = "fence-layout-board.leads";
+var driveBusy = false, pdfSink = null;
+
+/* one entry per lead: the pass, and the last proposal saved for it */
+function readPasses(){
+  try{ return JSON.parse(localStorage.getItem(PASS_KEY) || "{}") || {}; }catch(e){ return {}; }
+}
+function leadPass(){
+  var id = state.project.leadId, r = id && readPasses()[id];
+  return r && r.pass ? {id:id, pass:r.pass, last:r.last} : null;
+}
+function keepPass(id, pass, last){
+  var all = readPasses(), r = all[id] || {};
+  delete all[id];                                   // newest goes to the end
+  if(pass) r.pass = pass;
+  if(last) r.last = last;
+  all[id] = r;
+  Object.keys(all).slice(0, -100).forEach(function(k){ delete all[k]; });
+  try{ localStorage.setItem(PASS_KEY, JSON.stringify(all)); }catch(e){}
+}
+function syncDriveMenu(){
+  var on = !!leadPass();
+  document.getElementById("drive-menu").hidden = !on;
+  if(on) document.getElementById("drive-who").textContent = state.project.client || "the customer";
+}
+function saveToDrive(mode){
+  var rec = leadPass(), out = null;
+  if(!rec || driveBusy) return;
+  pdfSink = function(blob, filename){ out = {blob:blob, name:filename}; };
+  try{ exportPDF(mode); } finally{ pdfSink = null; }
+  if(!out) return;
+  var customer = mode !== "install";
+  driveBusy = true;
+  toast("Saving to the customer's folder\u2026", true);
+  var reader = new FileReader();
+  reader.onerror = function(){ driveBusy = false; toast("Couldn't read the PDF"); };
+  reader.onload = function(){
+    // sent as plain text: anything else makes the browser ask first, which Google's servers don't answer
+    fetch(LEAD_API, {method:"POST", body:JSON.stringify({
+      api:"sketch", lead:rec.id, pass:rec.pass, kind:customer ? "customer" : "internal",
+      name:out.name, pdf:String(reader.result).split(",")[1], replaces:customer ? rec.last || "" : ""
+    })}).then(function(res){ return res.json(); }).then(function(j){
+      driveBusy = false;
+      if(j.error || !j.ok){ driveFailed(j.error || "The lead app gave no answer."); return; }
+      if(customer) keepPass(rec.id, "", j.fileId);
+      toast(customer ? "Proposal saved to the customer's folder" : "Install sheet saved (internal)");
+    })["catch"](function(){
+      driveBusy = false;
+      driveFailed("No connection to the lead app. Check your signal and look in the customer's folder before trying again.");
+    });
+  };
+  reader.readAsDataURL(out.blob);
+}
+function driveFailed(why){
+  toastEl.classList.remove("show");
+  openDialog({title:"Not saved to Drive", message:why + " Your sketch is still here, and Export PDF still works.", mode:"confirm", okLabel:"OK"});
+}
 
 
 /* The terms carried over from the paper proposal, kept on their own page
@@ -9312,6 +9384,7 @@ function buildPDF(INSTALL){
 /** Hand a finished file to the person: the host's download route when
     there is one, otherwise an ordinary download link. */
 function deliverFile(blob, filename){
+  if(pdfSink){ pdfSink(blob, filename); return; }
   if(downloadsNS){
     downloadsNS.save({filename:filename, data:blob}).then(function(){
       toast("Saved "+filename);
@@ -9429,7 +9502,8 @@ function readLeadLink(){
   if(!/^#lead=/.test(location.hash)) return null;
   var q = new URLSearchParams(location.hash.slice(1));
   function get(k){ return (q.get(k) || "").replace(/\s+/g, " ").trim().slice(0, 200); }
-  var lead = {id:get("lead"), client:get("name"), address:get("address"), phone:get("phone")};
+  var lead = {id:get("lead"), client:get("name"), address:get("address"), phone:get("phone"),
+              pass:(q.get("pass") || "").slice(0, 400)};
   return lead.id ? lead : null;
 }
 
@@ -9462,6 +9536,7 @@ function openLeadLink(){
   if(!lead) return;
   var who = lead.client || lead.address || lead.id;
   var mine = isLeadJob(lead);
+  if(mine) keepPass(lead.id, lead.pass);
   function fill(){
     var p = state.project;
     p.leadId = lead.id;
@@ -9472,7 +9547,7 @@ function openLeadLink(){
     clearLeadLink();
   }
   if(mine){
-    if(isSigned()){ clearLeadLink(); toast("Signed sketch for " + who + " \u2014 left as is"); return; }
+    if(isSigned()){ state.project.leadId = lead.id; saveLocal(); clearLeadLink(); toast("Signed sketch for " + who + " \u2014 left as is"); return; }
     fill();
     toast("Sketch for " + who);
     return;
@@ -9489,6 +9564,7 @@ function openLeadLink(){
   ask.then(function(ok){
     if(!ok){ clearLeadLink(); return; }
     startNewProject();
+    keepPass(lead.id, lead.pass);
     fill();
     fitView();
     toast("New sketch for " + who);
